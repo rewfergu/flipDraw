@@ -29,8 +29,7 @@ export default defineConfig({
       timeout: 60_000,
     },
     {
-      command:
-        'firebase emulators:start --only auth,database,functions --project demo-flipdraw',
+      command: 'firebase emulators:start --only auth,database --project demo-flipdraw',
       url: 'http://127.0.0.1:9099/',
       reuseExistingServer: !process.env.CI,
       timeout: 120_000,
