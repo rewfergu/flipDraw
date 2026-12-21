@@ -83,6 +83,14 @@ describe('flipDraw database rules', () => {
         asUser('alice', (db) => set(ref(db, 'g-bad'), { player1: 5, alice: 1 })),
       );
     });
+
+    rulesTest('the creation payload may not carry authoritative fields', async () => {
+      await assertFails(
+        asUser('alice', (db) =>
+          set(ref(db, 'g-inject'), { player1: 1, alice: 1, currentAnimal: 'dog' }),
+        ),
+      );
+    });
   });
 
   describe('joining', () => {
@@ -97,20 +105,39 @@ describe('flipDraw database rules', () => {
     });
   });
 
-  describe('server-owned fields are read-only to clients', () => {
-    rulesTest('a client cannot write the word', async () => {
+  // The drawer's browser stands in for the Cloud Functions, so it owns the
+  // word, the outcome and the rematch — and nobody else may touch them.
+  describe('the drawer owns the round', () => {
+    rulesTest('the guesser cannot write the word', async () => {
       await seed('g-word', STARTED);
-      await assertFails(asUser('alice', (db) => update(ref(db, 'g-word'), { currentAnimal: 'dog' })));
+      await assertFails(asUser('bob', (db) => update(ref(db, 'g-word'), { currentAnimal: 'dog' })));
     });
 
-    rulesTest('a client cannot mark the round complete', async () => {
+    rulesTest('the drawer writes the word and its scrambled letters', async () => {
+      await seed('g-word2', STARTED);
+      await assertSucceeds(
+        asUser('alice', (db) => update(ref(db, 'g-word2'), { currentAnimal: 'dog', letters: 'god' })),
+      );
+    });
+
+    rulesTest('the guesser cannot mark the round complete or set the winner', async () => {
       await seed('g-done', STARTED);
-      await assertFails(asUser('bob', (db) => update(ref(db, 'g-done'), { completed: true })));
+      await assertFails(
+        asUser('bob', (db) => update(ref(db, 'g-done'), { completed: true, winner: 'bob' })),
+      );
     });
 
-    rulesTest('a client cannot set the winner', async () => {
-      await seed('g-win', STARTED);
-      await assertFails(asUser('bob', (db) => update(ref(db, 'g-win'), { winner: 'bob' })));
+    rulesTest('the drawer marks the round complete', async () => {
+      await seed('g-done2', STARTED);
+      await assertSucceeds(
+        asUser('alice', (db) => update(ref(db, 'g-done2'), { completed: true, winner: 'bob' })),
+      );
+    });
+
+    rulesTest('the drawer may clear a guess but not write one', async () => {
+      await seed('g-clear', { ...STARTED, guesses: { bob: 'nope' } });
+      await assertSucceeds(asUser('alice', (db) => set(ref(db, 'g-clear/guesses/bob'), null)));
+      await assertFails(asUser('alice', (db) => set(ref(db, 'g-clear/guesses/bob'), 'otter')));
     });
   });
 
@@ -239,6 +266,19 @@ describe('flipDraw database rules', () => {
         asUser('alice', (db) => set(ref(db, 'g-seize5'), { player1: 1, alice: 1 })),
       );
     });
+
+    // The rematch swaps the seats, and only the current drawer may do that.
+    rulesTest('the drawer may swap both seats for a rematch', async () => {
+      await seed('g-swap', ROLES);
+      await assertSucceeds(
+        asUser('alice', (db) => update(ref(db, 'g-swap'), { alice: -1, bob: 1, player1: -1 })),
+      );
+    });
+
+    rulesTest('a guesser may not move the other player out of their seat', async () => {
+      await seed('g-noswap', ROLES);
+      await assertFails(asUser('bob', (db) => set(ref(db, 'g-noswap/alice'), -1)));
+    });
   });
 
   // Regression guard for unbounded write amplification (cost/DoS).
@@ -269,19 +309,17 @@ describe('flipDraw database rules', () => {
       );
     });
 
-    rulesTest('an oversized word is rejected at creation', async () => {
+    rulesTest('an oversized word is rejected', async () => {
+      await seed('g-cap5', ROLES);
       await assertFails(
-        asUser('alice', (db) =>
-          set(ref(db, 'g-cap5'), { player1: 1, alice: 1, currentAnimal: 'x'.repeat(64) }),
-        ),
+        asUser('alice', (db) => update(ref(db, 'g-cap5'), { currentAnimal: 'x'.repeat(64) })),
       );
     });
 
-    rulesTest('an oversized letters string is rejected at creation', async () => {
+    rulesTest('an oversized letters string is rejected', async () => {
+      await seed('g-cap6', ROLES);
       await assertFails(
-        asUser('alice', (db) =>
-          set(ref(db, 'g-cap6'), { player1: 1, alice: 1, letters: 'x'.repeat(64) }),
-        ),
+        asUser('alice', (db) => update(ref(db, 'g-cap6'), { letters: 'x'.repeat(64) })),
       );
     });
 

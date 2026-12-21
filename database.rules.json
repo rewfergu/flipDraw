@@ -4,35 +4,41 @@
     ".write": false,
 
     "$gameId": {
-      // A game may be created (and only created) by a signed-in user who
-      // claims a role for themselves. Authoritative fields are written by the
-      // Cloud Functions using the Admin SDK, which bypasses these rules.
-      ".write": "auth != null && !data.exists() && newData.hasChild(auth.uid)",
+      // The drawer may read the whole game (it owns the round). Everyone else
+      // reads only the per-field grants below — which is what keeps the word
+      // secret, since `currentAnimal` is drawer-only.
+      ".read": "auth != null && data.child(auth.uid).val() === 1",
 
-      // The secret word: readable only by the drawer.
+      // A game is created once by a signed-in user claiming a role for
+      // themselves. The authoritative fields are never part of the creation
+      // payload — the drawer writes them afterwards.
+      ".write": "auth != null && !data.exists() && newData.hasChild(auth.uid)
+        && !newData.hasChild('currentAnimal') && !newData.hasChild('letters')
+        && !newData.hasChild('completed') && !newData.hasChild('winner')",
+
+      // The secret word: readable and writable only by the drawer.
       "currentAnimal": {
         ".read": "auth != null && data.parent().child(auth.uid).val() === 1",
-        ".write": false,
+        ".write": "auth != null && data.parent().child(auth.uid).val() === 1",
         ".validate": "newData.isString() && newData.val().length <= 32"
       },
 
-      // Everything else is not secret; any signed-in user who knows the id may
-      // read it, but only participants may write.
+      // The scrambled letters for the guesser (same letters, different order).
       "letters": {
         ".read": "auth != null",
-        ".write": false,
+        ".write": "auth != null && data.parent().child(auth.uid).val() === 1",
         ".validate": "newData.isString() && newData.val().length <= 16"
       },
 
       "completed": {
         ".read": "auth != null",
-        ".write": false,
+        ".write": "auth != null && data.parent().child(auth.uid).val() === 1",
         ".validate": "newData.isBoolean()"
       },
 
       "winner": {
         ".read": "auth != null",
-        ".write": false
+        ".write": "auth != null && data.parent().child(auth.uid).val() === 1"
       },
 
       "player1": {
@@ -69,12 +75,16 @@
         }
       },
 
-      // The guesser proposes a guess here; checkGuess decides the outcome.
+      // The guesser proposes a guess; the drawer reads it, judges it and clears
+      // a wrong one (it may delete guesses but not write them).
       "guesses": {
         ".read": "auth != null",
         "$uid": {
-          ".write": "auth != null && $uid === auth.uid && data.parent().parent().child(auth.uid).val() === -1",
-          ".validate": "newData.isString() && newData.val().length <= 32"
+          ".write": "auth != null && (
+            ($uid === auth.uid && data.parent().parent().child(auth.uid).val() === -1) ||
+            (data.parent().parent().child(auth.uid).val() === 1 && !newData.exists())
+          )",
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 32)"
         }
       },
 
@@ -87,16 +97,20 @@
       },
 
       // A player may claim their own seat exactly once, and it can never be
-      // changed afterwards. The creator claims their side when the game is
-      // created; anyone joining later must take the OPPOSITE side. This is what
-      // keeps the word secret: a guesser cannot promote themselves to drawer to
-      // read `currentAnimal`, and a stranger with the link cannot claim the
-      // drawer's seat.
+      // changed by that player. The creator claims their side when the game is
+      // created; anyone joining later must take the OPPOSITE side. The drawer
+      // may additionally rewrite seats, which is how a rematch swaps sides
+      // without a server. This is what keeps the word secret: a guesser cannot
+      // promote themselves to drawer to read `currentAnimal`, and a stranger
+      // with the link cannot claim the drawer's seat.
       "$playerId": {
         ".read": "auth != null",
-        ".write": "auth != null && $playerId === auth.uid && !data.exists() && (
-          !data.parent().exists() ||
-          newData.val() === data.parent().child('player1').val() * -1
+        ".write": "auth != null && (
+          ($playerId === auth.uid && !data.exists() && (
+            !data.parent().exists() ||
+            newData.val() === data.parent().child('player1').val() * -1
+          )) ||
+          data.parent().child(auth.uid).val() === 1
         )",
         ".validate": "newData.isNumber() && (newData.val() === 1 || newData.val() === -1)"
       }

@@ -14,6 +14,7 @@ import {
 import { onAuthStateChanged } from 'firebase/auth';
 import { database, auth } from './firebase.config';
 import Paper from 'paper';
+import randomAnimal, { scramble } from './Animals';
 
 import './css/style.css';
 
@@ -42,6 +43,7 @@ class App extends Component {
     this.path = null;
     this.pathReference = null;
     this.drawToolReady = false;
+    this.seeding = false;
     this._rematching = false;
 
     // Firebase unsubscribe callbacks, invoked on unmount.
@@ -201,21 +203,120 @@ class App extends Component {
   // The drawer may read the secret word; the guesser only gets the letters.
   watchRole(role) {
     const _this = this;
+    const gameId = this.state.gameId;
     this._detachRoleListeners();
 
     if (role === 1) {
-      _this._roleUnsubs.push(onValue(ref(database, `${this.state.gameId}/currentAnimal`), function(snapshot) {
-        _this.setState({ currentAnimal: snapshot.val() || '' });
+      // The drawer's browser stands in for the Cloud Functions: it owns the
+      // word, so it seeds the round, judges guesses and performs rematches.
+      _this._roleUnsubs.push(onValue(ref(database, `${gameId}/currentAnimal`), function(snapshot) {
+        const word = snapshot.val();
+        _this.setState({ currentAnimal: word || '' });
+        if (!word) {
+          _this.seedRound();
+        }
       }));
+
+      _this._roleUnsubs.push(onValue(ref(database, `${gameId}/guesses`), function(snapshot) {
+        _this.judgeGuesses(snapshot.val() || {});
+      }));
+
+      _this._roleUnsubs.push(onValue(ref(database, `${gameId}/rematch`), function(snapshot) {
+        if (snapshot.val() === true) {
+          _this.startRematch();
+        }
+      }));
+
       if (!_this.drawToolReady) {
         _this.setupDrawPlayer();
       }
     } else if (role === -1) {
       _this.drawToolReady = false;
-      _this._roleUnsubs.push(onValue(ref(database, `${this.state.gameId}/letters`), function(snapshot) {
+      _this._roleUnsubs.push(onValue(ref(database, `${gameId}/letters`), function(snapshot) {
         _this.setState({ letters: snapshot.val() || '' });
       }));
     }
+  }
+
+  // Pick the word for a round that has none yet (what `seedGame` did).
+  seedRound() {
+    const _this = this;
+    if (this.seeding || !this.state.gameId) {
+      return;
+    }
+    this.seeding = true;
+    const word = randomAnimal();
+    update(ref(database, this.state.gameId), {
+      currentAnimal: word,
+      letters: scramble(word),
+      completed: false,
+    }).catch(function(error) {
+      console.error('Could not start the round', error);
+    }).then(function() {
+      _this.seeding = false;
+    });
+  }
+
+  // The drawer is the judge: a right guess wins, a wrong one is cleared.
+  judgeGuesses(guesses) {
+    const _this = this;
+    const answer = String(this.state.currentAnimal || '').trim().toLowerCase();
+    if (this.state.completed || !answer) {
+      return;
+    }
+
+    Object.keys(guesses).forEach(function(uid) {
+      const guess = String(guesses[uid] || '').trim().toLowerCase();
+      if (!guess) {
+        return;
+      }
+
+      if (guess === answer) {
+        update(ref(database, _this.state.gameId), {
+          completed: true,
+          winner: uid,
+          paths: null,
+          [`guesses/${uid}`]: null,
+        });
+      } else {
+        // Clear it so the player can try again.
+        set(ref(database, `${_this.state.gameId}/guesses/${uid}`), null);
+      }
+    });
+  }
+
+  // Start a new round (what `startRematch` did): swap the roles, pick a new
+  // word and clear the board.
+  startRematch() {
+    const _this = this;
+    get(ref(database, this.state.gameId)).then(function(snapshot) {
+      const game = snapshot.val() || {};
+      if (game.rematch !== true) {
+        return; // already handled
+      }
+
+      const word = randomAnimal();
+      const next = {
+        ...game,
+        completed: false,
+        winner: null,
+        paths: null,
+        guesses: null,
+        rematch: null,
+        currentAnimal: word,
+        letters: scramble(word),
+      };
+      // Flip every role (they are exactly 1 / -1); metrics are untouched.
+      for (const key of Object.keys(next)) {
+        if (next[key] === 1 || next[key] === -1) {
+          next[key] = next[key] * -1;
+        }
+      }
+
+      return update(ref(database, _this.state.gameId), next);
+    }).catch(function(error) {
+      console.error('Could not start a new round', error);
+    });
   }
 
   _detachGameListeners() {

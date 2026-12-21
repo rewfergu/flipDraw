@@ -17,7 +17,6 @@
     "test": "bun test src",
     "test:watch": "bun test --watch src",
     "test:rules": "firebase emulators:exec --only database --project demo-flipdraw \"FLIPDRAW_RULES=1 bun test ./test/rules.test.js\"",
-    "test:functions": "firebase emulators:exec --only database,functions --project demo-flipdraw \"FLIPDRAW_FUNCTIONS=1 bun test ./test/functions.test.js\"",
     "test:e2e": "playwright test"
   },
   "dependencies": {

@@ -35,7 +35,7 @@ Local development uses the Firebase emulators (the app connects to them
 automatically on `localhost`). Start them in one terminal:
 
 ```sh
-firebase emulators:start --only auth,database,functions --project demo-flipdraw
+firebase emulators:start --only auth,database --project demo-flipdraw
 ```
 
 Then start the app:
@@ -49,8 +49,9 @@ with the emulator's fake Google accounts ("Sign in with Google" → *Add new
 account*), which lets you play both seats from one browser.
 
 > The emulator connection lives in `src/firebase.config.js` and only activates
-> on `localhost` / `127.0.0.1`, so production builds are unaffected. (The
-> Functions emulator needs a **JDK 21+**.)
+> on `localhost` / `127.0.0.1`, so production builds are unaffected. The
+> database emulator is a Java process, so it needs a JDK the installed
+> `firebase-tools` supports (v16 wants **Java 25+**).
 >
 > The database namespace comes from `databaseURL`, and the emulator refuses a
 > namespace that is not a valid project id (lowercase letters, digits and
@@ -78,11 +79,10 @@ They cover `NewGame` (renders), `Letters` (board build, guess assembly, drop
 guard) and `App` (joining, role-gated subscriptions, listener cleanup), with
 Firebase and Paper mocked.
 
-Emulator-backed tests (require the Firebase CLI and a **JDK 21+**):
+Emulator-backed tests (require the Firebase CLI and a suitable JDK):
 
 ```sh
 bun run test:rules       # database security rules
-bun run test:functions   # server-side game logic (database + functions emulators)
 ```
 
 End-to-end test (Playwright drives two players through a full round + rematch;
@@ -97,52 +97,52 @@ All of the above run in CI on every push and pull request
 
 ## Security model
 
-The client may only *propose* actions; the server owns the truth.
+The guesser never learns the word, and no client can award itself a win — but
+this variant does it **without any server-side compute**, so it runs on the free
+Firebase plan.
+
+**The drawer's browser is the authority.** In place of Cloud Functions, the
+drawer's client (which owns the word anyway) does three jobs:
+
+- picks the word at the start of a round and publishes `currentAnimal` plus a
+  scrambled `letters`;
+- judges the guesser's submission (`guesses/{uid}`) — completing the round, or
+  clearing a wrong guess;
+- performs a rematch: a new word and a swap of the two seats.
 
 **Security rules** ([`database.rules.json`](database.rules.json), wired into
-[`firebase.json`](firebase.json)) require an authenticated user, let a player
-create a game only by claiming their own role, and make the authoritative fields
-(`currentAnimal`, `completed`, `winner`) **read-only to clients**. A seat can be
-claimed only once, and a joiner must take the side **opposite** the creator — so
-a guesser cannot promote themselves to drawer in order to read the word.
+[`firebase.json`](firebase.json)) are what keep that honest:
 
-Writes are also capped (guess/word length, path length, canvas size) and stroke
-writes are coalesced, so a client cannot cheaply flood the database.
+- authentication is required, and a game is create-once — the creation payload
+  may not carry the authoritative fields at all;
+- **`currentAnimal` is readable and writable only by the drawer**, and only the
+  drawer may write `letters`, `completed` and `winner`. A guesser may submit its
+  own guess and read `letters`, but can neither read nor write the word;
+- **seats are claimed exactly once**, and a joiner must take the side *opposite*
+  the creator — so a guesser cannot promote itself to drawer to read the word,
+  and a stranger with the invite link cannot claim the drawer's seat;
+- the drawer (and only the drawer) may move seats, which is how the rematch
+  swaps sides;
+- writes are capped (guess/word length, path length, canvas size) and stroke
+  writes are coalesced, so a client cannot cheaply flood the database.
+
+**What this trades away:** the outcome is decided by a *client* — the drawer's
+browser — rather than a trusted server. A hostile drawer could lie about it
+(they could always see the word); a hostile guesser still cannot learn the word.
+To have the outcome enforced by a trusted server, use the **`server-side-model`
+branch** (Cloud Functions, needs the Blaze plan).
 
 **Not yet in place:** App Check (needs a reCAPTCHA site key and enforcement in
 the console), rate limiting, and a cap on the number of strokes per round.
 
-**Cloud Functions** ([`functions/index.js`](functions/index.js)) write those
-fields with the Admin SDK:
-
-- `seedGame` — on a new game, picks the word + scrambled letters and opens the round.
-- `checkGuess` — validates a guess written to `guesses/{uid}` and, on a match,
-  sets `completed`/`winner`. A client can no longer assert a win.
-- `startRematch` — on a `rematch` request, swaps the roles and picks a new word.
+### Deploying
 
 ```sh
-firebase deploy --only functions,database
+bun run build
+firebase deploy --only database,hosting
 ```
 
-> Because the word and round flags are now server-owned, the app needs these
-> functions deployed (or the Functions emulator running) to play.
-
-**The word is a secret.** `currentAnimal` is readable **only by the drawer**;
-the guesser's board is built from a scrambled `letters` string that carries no
-positional hint, so the answer never reaches the guesser's client. The guesser
-assembles a word and submits it; `checkGuess` decides. (Non-secret fields such
-as `letters`, `paths` and `completed` are readable by any signed-in user.)
-
-## Cloud Functions package
-
-`functions/` is a separate Firebase Cloud Functions package:
-
-```sh
-cd functions
-bun install
-bun run serve    # run the local emulator
-bun run deploy   # deploy to Firebase
-```
+No Cloud Functions are deployed, so the free (Spark) plan is enough.
 
 ## Tooling notes
 
